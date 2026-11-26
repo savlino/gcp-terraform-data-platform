@@ -29,6 +29,6 @@ region_bbox = {
 min_quarter = "2023-Q3"
 
 raw_retention_days         = null
-force_destroy              = false
-deletion_protection        = true
-delete_contents_on_destroy = false
+force_destroy              = true
+deletion_protection        = false
+delete_contents_on_destroy = true

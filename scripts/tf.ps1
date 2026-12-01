@@ -11,9 +11,10 @@ than 30 minutes.
 
 Intentional destroys or protection changes: list the reviewed resource
 addresses, one per line, in infra/<env>.allow-destroy (git-ignored). Only those
-addresses are exempt from P10 (stateful delete/replace) and P13 (relaxing
-deletion_protection/force_destroy), for that environment only. Delete the file
-after the apply.
+addresses are exempt from P10 (stateful delete/replace), P13 (relaxing
+deletion_protection/force_destroy) and, in PROD, the P11 protection checks, for
+that environment only. There is no global override (no --allow-destroy, no
+ALLOW_DESTROY). Delete the file after the apply.
 
 -Root bootstrap (no -Env): the default .terraform data directory (TF_DATA_DIR
 is unset during the run and restored afterwards), plain init, plan to
@@ -219,10 +220,10 @@ try {
                 (Join-Path $repoRoot 'scripts\check_plan.py'), $jsonPath,
                 '--env', $Env, '--project-id', $projectId
             )
-            $exemptRules = 'P10/P13'
+            $exemptRules = 'P10/P13 and the P11 protection checks'
         }
-        $allowDestroy = Test-Path -LiteralPath $allowDestroyPath
-        if ($allowDestroy) {
+        $allowFileUsed = Test-Path -LiteralPath $allowDestroyPath
+        if ($allowFileUsed) {
             $listed = @(Get-Content -LiteralPath $allowDestroyPath | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
             Write-Warning "$allowDestroyPath exempts $($listed.Count) address(es) in $label from ${exemptRules}:"
             $listed | ForEach-Object { Write-Warning "  $_" }
@@ -232,12 +233,12 @@ try {
         Invoke-Native 'Plan policy check' { & $python @policyArgs }
 
         $marker = [ordered]@{
-            root          = $Root
-            env           = $label
-            project_id    = $projectId
-            plan_sha256   = (Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash
-            created_utc   = [DateTime]::UtcNow.ToString('o')
-            allow_destroy = $allowDestroy
+            root            = $Root
+            env             = $label
+            project_id      = $projectId
+            plan_sha256     = (Get-FileHash -LiteralPath $planPath -Algorithm SHA256).Hash
+            created_utc     = [DateTime]::UtcNow.ToString('o')
+            allow_file_used = $allowFileUsed
         }
         [System.IO.File]::WriteAllText($markerPath, ($marker | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
         $applyCommand = if ($isBootstrap) { '.\scripts\tf.ps1 -Root bootstrap -Action apply' } else { ".\scripts\tf.ps1 -Env $Env -Action apply" }

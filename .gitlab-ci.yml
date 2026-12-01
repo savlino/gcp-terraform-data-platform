@@ -217,7 +217,14 @@ test:sql:
   script:
     # ENV is set per policy job below (dev/test/prod); the project ID follows dep-2610-<env>.
     - 'test -f infra/${ENV}.plan.json || { echo "${ENV}.plan.json is missing: plan:${ENV} did not produce it"; exit 1; }'
-    - python scripts/check_plan.py infra/${ENV}.plan.json --env ${ENV} --project-id dep-2610-${ENV} --junit policy-${ENV}.xml
+    - |
+      ALLOW_ARGS=""
+      ALLOW_FILE="infra/${ENV}.allow-destroy"
+      if [ -f "$ALLOW_FILE" ]; then
+        echo "Using allow-destroy file: $ALLOW_FILE"
+        ALLOW_ARGS="--allow-destroy-file $ALLOW_FILE"
+      fi
+      python scripts/check_plan.py infra/${ENV}.plan.json --env ${ENV} --project-id dep-2610-${ENV} --junit policy-${ENV}.xml $ALLOW_ARGS
   artifacts:
     when: always
     access: maintainer

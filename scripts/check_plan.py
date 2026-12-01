@@ -20,10 +20,10 @@ P9   If labels exists, require project, env, managed_by       Non-null after wit
 P10  No delete/replace of google_storage_bucket,               Delete actions
      google_bigquery_dataset, google_bigquery_table,
      google_secret_manager_secret or
-     google_artifact_registry_repository unless --allow-destroy,
-     ALLOW_DESTROY=true or the address is in --allow-destroy-file.
-     Every --allow-destroy-file entry must allow at least one
-     P10 or P13 finding; stale or duplicate entries fail (P10).
+     google_artifact_registry_repository unless the address
+     is in --allow-destroy-file. Every entry must allow at
+     least one P10 or P13 finding; stale or duplicate entries
+     fail (P10).
 P11  google_bigquery_table.deletion_protection == true;        PROD, non-null after
      google_storage_bucket.force_destroy == false;
      no member or members item starting with "user:".
@@ -41,8 +41,7 @@ P12  The project of every change equals --project-id; a   Before and after
      otherwise FAIL "cannot determine project".
 P13  On the P10 types, deletion_protection true -> false  Before and after both
      or force_destroy false -> true fails unless the      non-null
-     address is in --allow-destroy-file (--allow-destroy
-     and ALLOW_DESTROY do not disable it).
+     address is in --allow-destroy-file.
 P14  --destroy-mode only: every managed change is a pure  All managed changes
      delete (actions == ["delete"]; a create, update or
      replacement fails), and nothing being deleted still
@@ -51,13 +50,17 @@ P14  --destroy-mode only: every managed change is a pure  All managed changes
      false (datasets): the provider would stop the apply
      partway, after other resources are gone.
 
---destroy-mode (for `terraform plan -destroy`): P10 and P13 do not fire; P12
-still checks that every deleted resource is in --project-id. It cannot be
-combined with --allow-destroy, ALLOW_DESTROY or --allow-destroy-file. The
-summary starts with "DESTROY MODE" and lists every address to be destroyed.
+--allow-destroy-file is the only way to allow a destructive or
+protection-relaxing change, and only for the addresses it lists (P10, P13 and
+the protection part of P11). It lists one resource address per line; blank
+lines and lines starting with # are ignored; each address may appear only once.
+There is no global override: no flag or environment variable disables P10 or
+P13 for every address (incident 2026-10-29).
 
---allow-destroy-file lists one resource address per line; blank lines and
-lines starting with # are ignored; each address may appear only once.
+--destroy-mode (for `terraform plan -destroy`): P10 and P13 do not fire; P12
+still checks that every deleted resource is in --project-id. It rejects
+--allow-destroy-file (exit 2): a destroy plan needs no per-address exemption.
+The summary starts with "DESTROY MODE" and lists every address to be destroyed.
 
 Unknown required fields produce explicit SKIP findings, not violations.
 This checks proposed configuration, not effective cloud permissions.
@@ -65,7 +68,6 @@ This checks proposed configuration, not effective cloud permissions.
 
 import argparse
 import json
-import os
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -248,7 +250,6 @@ def evaluate(
     resources: list[Resource],
     env: str,
     project_id: str,
-    allow_destroy: bool,
     allow_entries: tuple[str, ...] = (),
     allow_file: str = "the allow-destroy file",
     destroy_mode: bool = False,
@@ -275,11 +276,11 @@ def evaluate(
         if stateful and "delete" in resource.actions:
             if allowed_address:
                 used.add(resource.address)
-            elif not allow_destroy:
+            else:
                 check.fail(
                     "P10",
                     "stateful delete/replacement; allow intentionally by listing this address "
-                    "in the allow-destroy file (or --allow-destroy / ALLOW_DESTROY=true)",
+                    "in the allow-destroy file",
                 )
         if stateful and check_protection(check, allowed_address) and allowed_address:
             used.add(resource.address)
@@ -562,14 +563,16 @@ def write_junit(path: str, findings: list[Finding]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    # No abbreviations: the removed global --allow-destroy must not resolve to
+    # --allow-destroy-file; it is an unknown argument (exit 2).
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("plan_json")
     parser.add_argument("--env", required=True, choices=("dev", "test", "prod"))
     parser.add_argument("--project-id", required=True, help="GCP project of the environment")
     parser.add_argument("--junit")
-    parser.add_argument("--allow-destroy", action="store_true", help="Disable P10 only")
     parser.add_argument(
-        "--allow-destroy-file", help="Addresses exempt from P10 and P13, one per line"
+        "--allow-destroy-file",
+        help="Addresses exempt from P10, P13 and the P11 protection checks, one per line",
     )
     parser.add_argument(
         "--destroy-mode",
@@ -577,11 +580,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Check a `terraform plan -destroy` plan: P10/P13 off, P12 on, P14 on",
     )
     args = parser.parse_args(argv)
-    env_allow = os.environ.get("ALLOW_DESTROY", "").lower() == "true"
-    if args.destroy_mode and (args.allow_destroy or env_allow or args.allow_destroy_file):
+    if args.destroy_mode and args.allow_destroy_file:
         print(
-            "ERROR: --destroy-mode cannot be combined with --allow-destroy, ALLOW_DESTROY "
-            "or --allow-destroy-file",
+            "ERROR: --destroy-mode does not take --allow-destroy-file: a destroy plan only "
+            "deletes, and P10/P13 do not apply to it",
             file=sys.stderr,
         )
         return 2
@@ -589,13 +591,11 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.plan_json, encoding="utf-8-sig") as source:
             document = json.load(source)
         resources = managed_resources(document)
-        allow_destroy = args.allow_destroy or env_allow
         entries = read_allow_list(args.allow_destroy_file) if args.allow_destroy_file else ()
         findings = evaluate(
             resources,
             args.env,
             args.project_id,
-            allow_destroy,
             entries,
             args.allow_destroy_file or "the allow-destroy file",
             args.destroy_mode,

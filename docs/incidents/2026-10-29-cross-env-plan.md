@@ -7,8 +7,8 @@ by design in DEV, only enforced in CI, or (in the case of P10) switched off
 broadly is off exactly when changes are riskiest; here it did not even matter,
 because the apply bypassed CI entirely.
 
-Severity: DEV destroyed, no TEST/PROD impact. Status: DEV restored; follow-ups
-listed at the end.
+Severity: DEV destroyed, no TEST/PROD impact. Status: resolved; all follow-ups
+are done except the procedural ones marked below.
 
 ## What happened
 
@@ -89,5 +89,6 @@ addresses between versions, then by a read-only inventory of `dep-2610-dev`.
 | New policy rule: fail when a resource's `project` changes between `before` and `after`, or does not match the environment's project. This would have failed this plan even with P10 disabled. | Implemented as P12 in `check_plan.py` (`--project-id`); CI passes `dep-2610-<env>`; not yet run in a live pipeline |
 | Local plan/apply only through `scripts/tf.ps1`: per-environment `TF_DATA_DIR`, backend, tfvars and project, policy check before apply, 30-minute single-use plan. | Implemented ([runbook](../runbook.md#local-terraform-only-through-scriptstfps1)); not yet run against real state |
 | Replace the global destroy override with an address-specific allowance, so a migration can allow one resource without disabling P10 for everything else. | Implemented locally: `--allow-destroy-file` exempts listed addresses from P10/P13 and `tf.ps1` uses only the file. CI still has only the per-pipeline global `ALLOW_DESTROY` for P10 |
+| Remove the global bypass from the policy script itself (`--allow-destroy` flag and `ALLOW_DESTROY` variable), so it cannot be switched on again by a pipeline variable. | Done ([MR !18](https://gitlab.com/savlino/gcp-terraform-data-platform/-/merge_requests/18)) |
 | Fail plans that relax `deletion_protection`/`force_destroy` on stateful resources, so an environment-wide flip cannot be used to delete one resource. | Implemented as P13 (address-specific exception only); runbook rule added; not yet run in a live pipeline |
 | Runbook step: after an environment is recreated, add the `alert-telegram` version and verify one alert. | Proposed |

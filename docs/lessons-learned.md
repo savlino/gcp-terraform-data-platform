@@ -380,3 +380,15 @@ successful live rollout.
 - Extreme latency values exist in the source; they are flagged and excluded only from their own
   mart latency average. Speeds and counts retain all tiles; curated values are not deleted.
 - **Docs:** https://github.com/teamookla/ookla-open-data
+
+### An allow file that git ignores cannot be reviewed
+
+- **What happened:** the address-specific allow file worked locally, but the PROD teardown MR failed P11 and P13
+  in CI. `.gitignore` contained `*.allow-destroy`, so the file never reached the commit, and the CI policy job did
+  not pass an allow file at all. The global `--allow-destroy` flag and `ALLOW_DESTROY` variable were still
+  accepted by the script.
+- **Fix:** allow files under `infra/env/` and `bootstrap/` are excluded from the ignore rule and committed; the CI
+  policy job passes `--allow-destroy-file` when the file for its environment exists and logs which file it uses;
+  the global flag and variable were removed from the script.
+- **Takeaway:** a safety mechanism must work the same way locally and in CI, and an exception must be visible in
+  review. A check that only runs on one path, or an exception file that git ignores, is a gap, not a control.

@@ -35,13 +35,17 @@ Intentional destroys: list each reviewed resource address, one per line, in
 `infra\<env>.allow-destroy` (git-ignored, one file per environment; blank lines
 and `#` comments ignored) before `plan`. The script passes it as
 `--allow-destroy-file` and prints the listed addresses. Only those addresses
-are exempt from P10 (stateful delete/replace) and P13 (relaxing protection);
-every other address still fails. Every listed address must actually be used by
-a P10 delete/replace or a P13 relaxation in this plan; an unused (stale) or
+are exempt from P10 (stateful delete/replace), P13 (relaxing protection) and,
+in PROD, the protection checks of P11 (printed as `ALLOW [P11]`; the `user:`
+check is never exempted); every other address still fails. Every listed
+address must actually be used by a P10 delete/replace or a P13 relaxation in
+this plan; an unused (stale) or
 duplicated entry fails with `FAIL [P10] <address>: stale allow-destroy entry`
 or a duplicate message, so a leftover file cannot silently pre-approve a future
 delete. Delete the file as soon as the apply is done.
-The local script never uses the global `--allow-destroy`.
+The allow-destroy file is the only exemption. There is no global override:
+`check_plan.py` rejects `--allow-destroy` as an unknown argument (exit 2) and
+ignores `ALLOW_DESTROY`; see [security](security.md).
 
 ### Protection is relaxed per resource, never per environment
 
@@ -203,7 +207,8 @@ Before you start:
   **Known gap:** that MR fails `policy:prod` by design (P11 requires the
   protections in PROD, P13 rejects relaxing them, and CI uses no allow file).
   There is no reviewed path for a PROD teardown yet; it needs a policy change
-  first. Do not work around it with `--allow-destroy` or by editing the plan.
+  first. Do not work around it by editing the plan or by applying PROD from a
+  workstation; there is no global override to fall back on.
 
 Not recreated automatically by a later apply:
 
@@ -475,11 +480,11 @@ migration.
    external table does not trigger it. If the plan still contains a reviewed
    `ookla_tiles` replacement, list exactly that address in
    `infra\<env>.allow-destroy` for that environment only (see
-   [Local Terraform](#local-terraform-only-through-scriptstfps1)). In CI, a
-   one-pipeline `ALLOW_DESTROY=true` override disables **all of P10**, not an
-   address-specific exception; review every deletion and never persist it in CI
-   configuration or project variables. It does not disable P13. Other rules
-   remain active.
+   [Local Terraform](#local-terraform-only-through-scriptstfps1)). CI has no
+   destroy exemption: `policy:<env>` uses no allow file and there is no global
+   override, so a plan that still replaces `ookla_tiles` fails P10 in CI. Run
+   the in-place conversion below until the fresh plan no longer proposes the
+   replacement. Other rules remain active.
 4. Apply the reviewed saved plan, then delete the forgotten external table by
    hand in each environment (the `bq rm` commands below). Then deploy a newly
    built image containing the new source contract and SQL. Existing image

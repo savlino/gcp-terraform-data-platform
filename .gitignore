@@ -33,4 +33,5 @@ bootstrap/personal.auto.tfvars
 # Local Terraform guard (scripts/tf.ps1)
 *.tfplan.meta.json
 *.allow-destroy
-bootstrap/allow-destroy
+!infra/*.allow-destroy
+!bootstrap/allow-destroy

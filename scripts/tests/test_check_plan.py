@@ -53,13 +53,14 @@ def plan(*changes):
     return {"resource_changes": [dataset(), *changes]}
 
 
-def cli(tmp_path, document, *args, bom=False, allow_destroy=None):
+def cli(tmp_path, document, *args, bom=False, allow_destroy_env=None):
+    """Run the checker; ALLOW_DESTROY is unset unless allow_destroy_env is given."""
     path = tmp_path / "plan.json"
     path.write_text(json.dumps(document), encoding="utf-8-sig" if bom else "utf-8")
     env = os.environ.copy()
     env.pop("ALLOW_DESTROY", None)
-    if allow_destroy is not None:
-        env["ALLOW_DESTROY"] = allow_destroy
+    if allow_destroy_env is not None:
+        env["ALLOW_DESTROY"] = allow_destroy_env
     return subprocess.run(
         [sys.executable, str(SCRIPT), str(path), "--env", "dev", *PROJECT_ARGS, *args],
         capture_output=True,
@@ -191,51 +192,37 @@ def test_all_stateful_delete_and_replace_actions(tmp_path, kind, actions):
     result = cli(tmp_path, plan(rc(kind, actions=actions)))
     assert result.returncode == 1
     assert "[P10]" in result.stdout
-    assert "--allow-destroy" in result.stdout
-    assert "ALLOW_DESTROY=true" in result.stdout
+    assert "listing this address in the allow-destroy file" in result.stdout
+    assert "ALLOW_DESTROY" not in result.stdout
 
 
-@pytest.mark.parametrize(
-    "args,value",
-    [
-        (["--allow-destroy"], None),
-        ([], "true"),
-        ([], "TRUE"),
-    ],
-)
-def test_destroy_overrides(tmp_path, args, value):
-    result = cli(
-        tmp_path,
-        plan(rc("google_bigquery_table", actions=["delete", "create"])),
-        *args,
-        allow_destroy=value,
-    )
-    assert result.returncode == 0
-    assert "[P10]" not in result.stdout
+# No global destroy override exists (incident 2026-10-29): only per-address entries.
 
 
-def test_allow_destroy_disables_only_p10(tmp_path):
-    result = cli(
-        tmp_path,
-        plan(
-            rc("google_bigquery_table", actions=["delete"]),
-            rc("google_service_account_key", "key.bad", after={}),
-        ),
-        "--allow-destroy",
-    )
+def test_global_allow_destroy_flag_is_an_unknown_argument(tmp_path):
+    document = plan(rc("google_bigquery_table", actions=["delete"]))
+    result = cli(tmp_path, document, "--allow-destroy")
+    assert result.returncode == 2
+    assert "unrecognized arguments: --allow-destroy" in result.stderr
+    assert result.stdout == ""
+
+
+def test_global_flag_is_not_an_abbreviation_of_the_file_option(tmp_path):
+    entry = tmp_path / "dev.allow-destroy"
+    entry.write_text("module.bigquery.table\n", encoding="utf-8")
+    document = plan(rc("google_bigquery_table", "module.bigquery.table", actions=["delete"]))
+    result = cli(tmp_path, document, "--allow-destroy", str(entry))
+    assert result.returncode == 2
+    assert "unrecognized arguments: --allow-destroy" in result.stderr
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes"])
+@pytest.mark.parametrize("actions", [["delete"], ["delete", "create"]])
+def test_allow_destroy_env_does_not_allow_stateful_delete(tmp_path, value, actions):
+    document = plan(rc("google_bigquery_table", "module.bigquery.table", actions=actions))
+    result = cli(tmp_path, document, allow_destroy_env=value)
     assert result.returncode == 1
-    assert "[P2] key.bad" in result.stdout
-    assert "[P10]" not in result.stdout
-
-
-@pytest.mark.parametrize("value", ["false", "1", "yes"])
-def test_other_env_values_do_not_allow_destroy(tmp_path, value):
-    assert (
-        cli(
-            tmp_path, plan(rc("google_bigquery_table", actions=["delete"])), allow_destroy=value
-        ).returncode
-        == 1
-    )
+    assert "FAIL [P10] module.bigquery.table: stateful delete/replacement" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -631,15 +618,24 @@ def test_p12_replace_from_dev_to_test_fails(tmp_path):
         assert 'changes project from "dep-2610-dev" to "dep-2610-test"' in result.stdout
 
 
-def test_p12_is_not_disabled_by_allow_destroy(tmp_path):
-    document = project_plan(
-        actions=["delete", "create"],
-        before={"project": "dep-2610-dev"},
-        after={"project": "dep-2610-test"},
+def test_p12_is_not_disabled_by_allow_destroy_entry(tmp_path):
+    address = "module.bigquery.google_bigquery_table.moved"
+    document = plan(
+        rc(
+            "google_bigquery_table",
+            address,
+            ["delete", "create"],
+            before={"project": "dep-2610-dev"},
+            after={"project": "dep-2610-test"},
+            project=None,
+        )
     )
-    result = cli(tmp_path, document, "--project-id", "dep-2610-test", "--allow-destroy")
+    entry = tmp_path / "dev.allow-destroy"
+    entry.write_text(address + "\n", encoding="utf-8")
+    result = cli(tmp_path, document, "--allow-destroy-file", str(entry))
     assert result.returncode == 1
-    assert "[P12]" in result.stdout
+    assert "[P10]" not in result.stdout
+    assert f"FAIL [P12] {address}:" in result.stdout
 
 
 def test_p12_create_in_another_project_fails(tmp_path):
@@ -832,9 +828,8 @@ def test_p13_other_address_in_file_does_not_allow(tmp_path):
     assert f"FAIL [P13] {TABLE}:" in result.stdout
 
 
-@pytest.mark.parametrize("args,env_value", [(["--allow-destroy"], None), ([], "true")])
-def test_p13_is_not_disabled_by_global_override(tmp_path, args, env_value):
-    result = cli(tmp_path, plan(unprotect_table()), *args, allow_destroy=env_value)
+def test_p13_is_not_disabled_by_allow_destroy_env(tmp_path):
+    result = cli(tmp_path, plan(unprotect_table()), allow_destroy_env="true")
     assert result.returncode == 1
     assert f"FAIL [P13] {TABLE}:" in result.stdout
 
@@ -1123,16 +1118,25 @@ def test_destroy_mode_empty_plan_fails_p0(tmp_path):
     assert "FAIL [P0] <plan>: check would pass vacuously" in result.stdout
 
 
-@pytest.mark.parametrize(
-    ("args", "allow_destroy"),
-    [(["--allow-destroy"], None), ([], "true"), (["--allow-destroy-file", "x"], None)],
-)
-def test_destroy_mode_rejects_destroy_overrides(tmp_path, args, allow_destroy):
-    result = cli(
-        tmp_path, destroy_plan(TABLE_DELETE), "--destroy-mode", *args, allow_destroy=allow_destroy
-    )
+def test_destroy_mode_rejects_allow_destroy_file(tmp_path):
+    entry = tmp_path / "dev.allow-destroy"
+    entry.write_text(TABLE_DELETE["address"] + "\n", encoding="utf-8")
+    args = ["--destroy-mode", "--allow-destroy-file", str(entry)]
+    result = cli(tmp_path, destroy_plan(TABLE_DELETE), *args)
     assert result.returncode == 2
-    assert "--destroy-mode cannot be combined" in result.stderr
+    assert "--destroy-mode does not take --allow-destroy-file" in result.stderr
+    assert result.stdout == ""
+
+
+def test_destroy_mode_rejects_global_flag_as_unknown(tmp_path):
+    result = cli(tmp_path, destroy_plan(TABLE_DELETE), "--destroy-mode", "--allow-destroy")
+    assert result.returncode == 2
+    assert "unrecognized arguments: --allow-destroy" in result.stderr
+
+
+def test_destroy_mode_ignores_allow_destroy_env(tmp_path):
+    result = cli(tmp_path, destroy_plan(TABLE_DELETE), "--destroy-mode", allow_destroy_env="true")
+    assert result.returncode == 0, result.stdout
 
 
 def test_p14_never_fires_without_destroy_mode(tmp_path):

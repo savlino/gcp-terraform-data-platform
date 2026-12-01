@@ -21,7 +21,7 @@ from check_plan import Finding, allow_list_findings, managed_resources, read_all
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("plan_json")
     parser.add_argument(
         "--allow-destroy-file", help="Addresses allowed to be deleted, one per line"

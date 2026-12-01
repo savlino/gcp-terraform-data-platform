@@ -32,26 +32,27 @@ Do not weaken the environment rules to make a bootstrap plan pass.
 | P7 | No `0.0.0.0/0` in `source_ranges` for a non-empty ingress `allow`; omitted direction means INGRESS. Deny-only rules are allowed. | Firewalls with non-null `after` |
 | P8 | Every `network_interface` has empty `access_config`. | Instances with non-null `after` |
 | P9 | If `labels` is present, require `project`, `env`, `managed_by` keys and `labels.env == --env`; ignore `effective_labels` and `terraform_labels`. | Non-null `after` containing labels |
-| P10 | No delete/replace of bucket, dataset, table, secret container or Artifact Registry repository without intentional override. Every `--allow-destroy-file` entry must allow at least one P10 or P13 finding; stale and duplicate entries fail. | Actions containing `delete`, including delete/create replacements; allow-file entries |
+| P10 | No delete/replace of bucket, dataset, table, secret container or Artifact Registry repository unless the address is listed in `--allow-destroy-file`. There is no global override. Every entry must allow at least one P10 or P13 finding; stale and duplicate entries fail. | Actions containing `delete`, including delete/create replacements; allow-file entries |
 | P11 | Tables require `deletion_protection == true`; buckets require `force_destroy == false`; no `user:` member or members item. For an address in `--allow-destroy-file` the two protection checks print `ALLOW [P11] <address>: protection relaxed by allow-destroy entry` instead of failing; the `user:` check is never exempted. | Non-null `after`, PROD only |
 | P12 | The project of every managed change equals `--project-id` (`dep-2610-<env>`), resolved in a fixed order (see below); a project change between `before` and `after` (including a replacement) fails. Unresolvable types fail. | Before and after, including deletes and replacements |
-| P13 | On the P10 types, `deletion_protection` `true` -> `false` or `force_destroy` `false` -> `true` fails unless the address is listed in `--allow-destroy-file`. `--allow-destroy`/`ALLOW_DESTROY` do not disable it. | P10 types with non-null `before` and `after` |
+| P13 | On the P10 types, `deletion_protection` `true` -> `false` or `force_destroy` `false` -> `true` fails unless the address is listed in `--allow-destroy-file`. | P10 types with non-null `before` and `after` |
 | P14 | `--destroy-mode` only: every managed change is a pure delete (`actions == ["delete"]`), and nothing deleted still has `deletion_protection == true`, `force_destroy == false` (bucket) or `delete_contents_on_destroy == false` (dataset). | All managed changes of a `terraform plan -destroy` plan |
 
 `--destroy-mode` checks a `terraform plan -destroy` plan for
 `scripts/tf.ps1 -Action destroy`: P10 and P13 do not fire, P12 still requires
-every deleted resource to be in `--project-id`, and P14 applies. It cannot be
-combined with `--allow-destroy`, `ALLOW_DESTROY` or `--allow-destroy-file`
-(exit 2). The output starts the summary with `DESTROY MODE` and lists every
+every deleted resource to be in `--project-id`, and P14 applies. It rejects
+`--allow-destroy-file` (exit 2): a destroy plan only deletes, so P10/P13 have
+nothing to exempt. The output starts the summary with `DESTROY MODE` and lists every
 address to be destroyed. P14 exists because these protections are enforced by
 the provider at delete time, not at plan time: without it an apply would stop
 partway, after unprotected resources are already gone. See the
 [runbook](runbook.md#tear-down-an-environment).
 
 P4-P9 and P11 ignore deletes (`after == null`); P10 inspects delete actions.
-`--allow-destroy-file PATH` lists resource addresses (one per line; blank lines
-and `#` comments ignored); entries cover P10, P13 and the protection part of
-P11 (never its `user:` check), and only for the listed addresses. A
+`--allow-destroy-file PATH` is the only way to allow a destructive or
+protection-relaxing change. It lists resource addresses (one per line; blank
+lines and `#` comments ignored); entries cover P10, P13 and the protection part
+of P11 (never its `user:` check), and only for the listed addresses. A
 missing file is an input error (exit 2); without `--allow-destroy-file` nothing
 is allowed per address and no stale check runs. After all rules run, every
 listed address must have been used to allow a stateful delete/replace (P10) or
@@ -65,7 +66,7 @@ protection flip from being used to delete a single resource; see the
 P12 inspects `before` and `after`: it is the guard against planning one
 environment's configuration on another environment's state (see the
 [2026-10-29 incident](incidents/2026-10-29-cross-env-plan.md)). It has no
-override: `--allow-destroy` does not disable it. The project of each change is
+override: an allow-destroy entry does not disable it. The project of each change is
 resolved in this order:
 
 1. **Attribute**: `project` in `before` or `after`.
@@ -107,10 +108,16 @@ project:
 Exit codes: `0` no violations (possibly skips or `ALLOW` lines), `1` policy
 violations, `2` input/usage/report-write errors. Output lists findings
 (`FAIL`, `SKIP`, `ALLOW`) and a checked/violated/skipped summary; `ALLOW` is
-neither a violation nor a skip. For deliberate destructive work only, `--allow-destroy` or
-`ALLOW_DESTROY=true` disables **P10 only** (all addresses; not P12 or P13). Do
-not enable this globally in CI. Prefer `--allow-destroy-file`, which exempts
-only the listed addresses; `scripts/tf.ps1` uses only the file.
+neither a violation nor a skip.
+
+There is no global destroy override. The former `--allow-destroy` flag and
+`ALLOW_DESTROY` environment variable disabled P10 for every address; during the
+[2026-10-29 incident](incidents/2026-10-29-cross-env-plan.md) a one-off
+migration exception was carried in the shared CI command and left P10 off in
+every environment for almost twelve hours. Both were removed: `--allow-destroy` is now
+an unknown argument (exit 2; the parser accepts no abbreviations, so it does not
+resolve to `--allow-destroy-file`), and `ALLOW_DESTROY` is ignored. Every
+exemption names its address and fails as stale once unused.
 P1/P2/P3 continue rejecting forbidden resources even during destruction.
 
 JUnit contains one testcase for each P0-P14. Failures name every violating

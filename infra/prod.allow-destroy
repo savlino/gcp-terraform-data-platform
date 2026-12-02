@@ -1,0 +1,6 @@
+# Temporary: relax protection in PROD before teardown (step 12, plan B).
+# Remove after PROD is destroyed and prod.tfvars is restored.
+module.bigquery.google_bigquery_table.native["load_log"]
+module.bigquery.google_bigquery_table.native["mart_quarterly_performance"]
+module.bigquery.google_bigquery_table.native["ookla_tiles"]
+module.storage.google_storage_bucket.raw

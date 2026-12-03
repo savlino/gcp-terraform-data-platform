@@ -114,7 +114,8 @@ if ($LASTEXITCODE -ne 1) { throw 'Expected missing configuration to exit 1' }
 
 For Cloud Run, attach the runtime service account and leave
 `IMPERSONATE_SERVICE_ACCOUNT` unset. Do not bake or copy ADC files into the image.
-Cloud Run deployment and live combined execution are not verified here.
+Cloud Run ingestion jobs have run live in DEV, TEST and PROD using Python 3.12
+images. See [testing](../docs/testing.md) for CI coverage.
 
 ## Behavior and boundaries
 
@@ -187,10 +188,10 @@ py -3.12 -m venv app\.venv
 ```
 
 Tests generate tiny synthetic Parquet in memory, mock HTTP/GCS and block network
-requests and ADC discovery. No real data is committed. The local assistant test suite used the existing Python 3.14 virtualenv.
-The Docker build and offline Python 3.12 smoke checks passed; the full unit suite
-has not been run under Python 3.12.
+requests and ADC discovery. No real data is committed. CI runs unit tests and
+`test:sql` with Python 3.12; `verify:dev` runs the deployed Python 3.12 image
+after `apply:dev`. See [testing](../docs/testing.md).
 
 See [DEV runbook](../docs/runbook.md#raw-ingestion) for first transfer,
-idempotence, changed-ETag and negative checks. Live sync has not been run by the
-assistant; source transfers store global files and can incur storage costs.
+idempotence, changed-ETag and negative checks. Ingestion jobs have run live in
+DEV, TEST and PROD; source transfers store global files and can incur storage costs.

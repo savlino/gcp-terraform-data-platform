@@ -158,6 +158,7 @@ No request URL, token, response body or exception text from notification handlin
 is logged. Redirects are disabled. Dry-run does not access the secret.
 
 See [the runbook](../docs/runbook.md#curated-build) for DEV commands.
-Local mocks and adapted SQLite SQL checks pass; BigQuery execution, transactions
-and delivery still need live verification. Python 3.12 execution is unverified
-on this machine; local tests run under Python 3.14.
+BigQuery loads, transactions and mart builds have run live. Cloud Run jobs have
+run in DEV, TEST and PROD using Python 3.12 images; `test:sql` and `verify:dev`
+run in CI. See [testing](../docs/testing.md) for coverage boundaries.
+Telegram delivery should be checked separately as described in the runbook.

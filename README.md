@@ -14,13 +14,8 @@
 > works for plan and apply identities.
 >
 > Whole-project billing (`2026-10-15`–`2026-12-03`): total `€0.64`; by service
-> `Cloud Storage €0.47`, `Cloud Run \ > €0.15`, `Artifact Registry €0.01`; by project `dep-2610-ops €0.01`,
+> `Cloud Storage €0.47`, `Cloud Run > €0.15`, `Artifact Registry €0.01`; by project `dep-2610-ops €0.01`,
 > `dep-2610-test €0.18`, `dep-2610-prod €0.18`,`dep-2610-dev €0.28`; credits used `€0.49`. See the [billing screenshots](docs/screenshots/) and [project totals](docs/cost.md#project-totals).
-
-Whole-project billing (`<start date>`–`<end date>`): total `€0.64`;
-by service: `<service 1> €<amount>`, `<service 2> €<amount>`;
-by project: `<project 1> €<amount>`, `<project 2> €<amount>`;
-credits used: `€<amount>` (или `not shown`).
 
 ## Overview
 

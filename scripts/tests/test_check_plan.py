@@ -1118,6 +1118,30 @@ def test_destroy_mode_empty_plan_fails_p0(tmp_path):
     assert "FAIL [P0] <plan>: check would pass vacuously" in result.stdout
 
 
+def test_destroy_mode_partial_plan_without_dataset_passes(tmp_path):
+    network = deleted(
+        "google_compute_network",
+        "google_compute_network.prod",
+        project="dep-2610-prod",
+    )
+    document = destroy_plan(network)
+    document["resource_changes"] = [network]
+    result = cli(
+        tmp_path,
+        document,
+        "--destroy-mode",
+        "--project-id",
+        "dep-2610-prod",
+    )
+    assert result.returncode == 0, result.stdout
+
+
+def test_plan_without_dataset_still_fails_p0(tmp_path):
+    result = cli(tmp_path, {"resource_changes": []})
+    assert result.returncode == 1
+    assert "FAIL [P0] <plan>: check would pass vacuously" in result.stdout
+
+
 def test_destroy_mode_rejects_allow_destroy_file(tmp_path):
     entry = tmp_path / "dev.allow-destroy"
     entry.write_text(TABLE_DELETE["address"] + "\n", encoding="utf-8")

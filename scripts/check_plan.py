@@ -1,8 +1,8 @@
 """Check a whole-environment Terraform JSON plan using standard-library code.
 
 ID   Check                                                   Applies to
-P0   At least one managed change and google_bigquery_dataset; Whole plan
-     otherwise "check would pass vacuously".
+P0   At least one managed change; outside destroy mode also a           Whole plan
+     google_bigquery_dataset (a resumed destroy may no longer contain it).
 P1   No google_secret_manager_secret_version.                 All managed changes
 P2   No google_service_account_key.                           All managed changes
 P3   No type ending in _iam_binding or _iam_policy.            All managed changes
@@ -257,7 +257,9 @@ def evaluate(
     findings: list[Finding] = []
     allowed = frozenset(allow_entries)
     used: set[str] = set()
-    if not resources or not any(r.kind == "google_bigquery_dataset" for r in resources):
+    if not resources or (
+        not destroy_mode and not any(r.kind == "google_bigquery_dataset" for r in resources)
+    ):
         findings.append(Finding("P0", "<plan>", "check would pass vacuously"))
     for resource in resources:
         check = Check(resource, findings)

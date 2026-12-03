@@ -1,165 +1,231 @@
 # GCP Terraform Data Platform
 
-> **Status as of `2026-12-03`:** PROD was destroyed on `2026-12-02` with
-> `scripts/tf.ps1 -Env prod -Action destroy -AllowProd`; TEST is
-> destroyed on `2026-12-03`. DEV is hibernated for
-> demonstrations (Scheduler paused; raw-object retention is 30 days). Full
-> teardown of DEV, bootstrap, the shared ops registry and the projects is
-> planned for early January 2027.
+A small, production-style data platform on Google Cloud: public network-performance data is ingested into
+BigQuery by a containerized Python job, and all infrastructure is provisioned with Terraform and promoted
+through **DEV → TEST → PROD** by GitLab CI/CD with keyless authentication and policy-checked plans.
+
+[![pipeline](https://gitlab.com/savlino/gcp-terraform-data-platform/badges/main/pipeline.svg)](https://gitlab.com/savlino/gcp-terraform-data-platform/-/pipelines)
+![Terraform](https://img.shields.io/badge/Terraform-IaC-7B42BC?logo=terraform&logoColor=white)
+![Google Cloud](https://img.shields.io/badge/Google_Cloud-BigQuery_%7C_Cloud_Run_%7C_GCS-4285F4?logo=googlecloud&logoColor=white)
+![GitLab CI](https://img.shields.io/badge/GitLab_CI-WIF_keyless-FC6D26?logo=gitlab&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+
+> **Source of truth:** [gitlab.com/savlino/gcp-terraform-data-platform](https://gitlab.com/savlino/gcp-terraform-data-platform)
+> (CI/CD runs there). This GitHub repository is a read-only mirror of `main`.
 >
-> Main-branch pipelines have completed end to end: lint, tests (including
-> `test:sql`), plans and policy checks for DEV/TEST/PROD, image guards,
-> `apply:dev`, `verify:dev`, and `apply:test`/`apply:prod` before teardown.
-> Cloud Run jobs ran in all three environments. Keyless WIF authentication
-> works for plan and apply identities.
->
-> Whole-project billing (`2026-10-15`–`2026-12-03`): total `€0.64`; by service
-> `Cloud Storage €0.47`, `Cloud Run > €0.15`, `Artifact Registry €0.01`; by project `dep-2610-ops €0.01`,
-> `dep-2610-test €0.18`, `dep-2610-prod €0.18`,`dep-2610-dev €0.28`; credits used `€0.49`. See the [billing screenshots](docs/screenshots/) and [project totals](docs/cost.md#project-totals).
+> **Status (`2026-12-03`):** all three environments were deployed and run end to end. PROD was destroyed on
+> `2026-12-02` and TEST on `2026-12-03`; DEV is kept hibernated (schedule paused) for demonstrations.
+> Full teardown is planned for early January 2027.
 
-## Overview
+---
 
-This portfolio project demonstrates a small GCP data-ingestion platform,
-provisioned with Terraform and promoted across separate DEV, TEST and PROD
-projects through GitLab CI/CD. It ingests quarterly public Speedtest by Ookla
-Parquet data from S3 into GCS, then builds regional BigQuery tables and a
-weighted quarterly mart. The repository demonstrates keyless WIF, environment
-promotion, policy-checked Terraform plans, Python ingestion, SQL testing and
-operational teardown/recovery practices.
+## At a glance
 
-## What is implemented
+| | |
+| --- | --- |
+| **Data** | [Speedtest by Ookla Open Data](https://github.com/teamookla/ookla-open-data): quarterly Parquet tiles from public AWS S3, filtered to an Iberian bounding box |
+| **Pipeline** | Cloud Run Job (Python): incremental S3 → GCS raw → BigQuery staging → data-quality gate → curated table → weighted quarterly mart; summary to Telegram |
+| **Infrastructure** | Terraform: 6 modules, one ops/bootstrap project and three identical environment projects with separate state |
+| **Delivery** | GitLab CI: lint, unit, Terraform and SQL tests, plan + policy for every environment, image guards, gated manual promotion |
+| **Security** | Workload Identity Federation (no service-account keys), separate plan/apply identities per environment, least-privilege runtime SA, secrets never in Terraform state |
+| **Safety** | Plan policy P0–P14 (e.g. no cross-project changes, no unreviewed deletes, protected PROD), environment-pinned wrapper for local Terraform, two [incident write-ups](docs/incidents/) |
+| **Cost** | Billing reports show €0.00 net after savings; see [cost](#cost) for the usage breakdown |
 
-- Terraform configurations for a shared ops/bootstrap project and three
-  environment projects, with per-environment state, VPC, raw storage,
-  BigQuery, runtime IAM, Secret Manager containers and optional Cloud Run
-  ingestion resources. See [architecture](docs/architecture.md).
-- A Python ingestion application that discovers public S3 objects, validates
-  Parquet footers, streams selected files to GCS, then stages, validates and
-  publishes regional BigQuery data and a weighted mart. Its configuration and
-  behavior are documented in [app/](app/README.md) and
-  [the build guide](app/BUILD.md).
-- A P0-P14 Terraform plan policy, including project checks, address-specific
-  allow-destroy files, PROD protection checks and pure-destroy validation.
-  Policy tests and mutation evidence are in [docs/testing.md](docs/testing.md);
-  rationale and controls are in [docs/security.md](docs/security.md).
-- GitLab CI configured for lint, tests, SQL integration tests, environment
-  plans/policy, image guards and ordered manual promotion. The status banner
-  records the operator-verified main-pipeline runs. CI uses WIF and separate
-  plan/apply identities for each environment.
-- A shared ops Artifact Registry image promoted across environments. The image
-  is built and published manually; CI checks the selected image before apply.
-- DEV-only SQL integration tests and post-apply `verify:dev`. The operator
-  verified SQL tests and post-apply verification on main; these checks do not
-  run against TEST or PROD.
-- Runbooks for setup, GitLab, deployment, secret provisioning, hibernation,
-  environment recreation and teardown. Operational incident write-ups are in
-  [docs/incidents/](docs/incidents/).
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    GL(["GitLab CI"]) -- "ID token" --> WIF
+    subgraph OPS["GCP ops project"]
+        direction TB
+        WIF["Workload Identity<br/>Federation"]
+        STATE[("Terraform state")]
+        AR[("Artifact Registry<br/>immutable tags")]
+    end
+    WIF -- "terraform plan / apply" --> ENV
+    S3[("AWS S3 us-west-2<br/>Ookla Open Data")]
+    subgraph ENV["GCP project per environment: dev / test / prod · europe-southwest1"]
+        direction LR
+        SCH["Cloud Scheduler<br/>weekly"] --> JOB["Cloud Run Job<br/>sync + build"]
+        JOB -- "1 new / changed files" --> RAW[("GCS raw")]
+        RAW -- "2 load" --> STG[["BigQuery staging"]]
+        STG --> DQ{"3 data-quality<br/>gate"}
+        DQ -- "pass" --> TILES[("ookla_tiles")] --> MART[("weighted<br/>quarterly mart")]
+        DQ --> LOG[("load_log")]
+        SM["Secret Manager"] -.-> JOB
+    end
+    S3 -- "HTTPS" --> JOB
+    AR -. "image" .-> JOB
+    JOB -. "summary" .-> TG(["Telegram"])
+```
+
+More detail: [architecture](docs/architecture.md), [data quality rules](docs/data-quality.md),
+[source schema and its 2026-Q2 drift](docs/source-schema.md).
+
+## Delivery pipeline
+
+```mermaid
+flowchart LR
+    subgraph MR["Merge request"]
+        L["lint<br/>fmt · validate · tflint · ruff"] --> T["test<br/>unit · terraform test · test:sql"]
+        T --> P["plan<br/>dev · test · prod"] --> PO["policy<br/>check_plan.py P0–P13"]
+    end
+    subgraph MAIN["main (protected)"]
+        IC["image:check<br/>tag exists"] --> AD["apply:dev<br/>manual"] --> VD["verify:dev<br/>regression run"]
+        VD --> AT["apply:test<br/>manual"] --> AP["apply:prod<br/>manual"]
+    end
+    PO -- "merge" --> IC
+```
+
+- **Keyless CI:** GitLab ID tokens are exchanged through WIF. Plan identities are usable from any pipeline of the
+  project; apply identities only from protected refs.
+- **Policy before apply:** every environment plan is checked by [`scripts/check_plan.py`](scripts/check_plan.py)
+  (rules in [security](docs/security.md#plan-policy-checks)). Stateful deletions and applicable protection
+  relaxations require reviewed addresses in `infra/<env>.allow-destroy`; stale entries fail the pipeline.
+  P14 additionally checks local destroy plans.
+- **One artifact, promoted:** the image tag is the last commit that changed the image inputs; CI checks it in lint
+  and before every apply.
+
+## What it looks like
+
+| Promotion is gated | A broken SQL change cannot be merged |
+| --- | --- |
+| ![apply:prod stays blocked until apply:test has run](docs/screenshots/apply-prod-blocked.png) | ![Failing SQL test blocks the merge request](docs/screenshots/mr-sql-test-failure.png) |
+
+| Ingestion runs in PROD | Curated mart in BigQuery |
+| --- | --- |
+| ![Cloud Run job executions in PROD](docs/screenshots/01_job-executions.png) | ![Query against the PROD mart](docs/screenshots/02_prod-mart-query.png) |
+
+All evidence screenshots are indexed in [docs/screenshots](docs/screenshots/README.md).
+
+## Engineering highlights
+
+- **Incremental and idempotent ingestion.** Two watermarks: the source ETag stored on the GCS object decides what
+  to transfer; `load_log` decides what to rebuild. Past quarters re-aggregated by the provider are reloaded
+  automatically. → [app](app/README.md), [build](app/BUILD.md)
+- **Source schema drift handled.** Latency columns changed from INT32 to DOUBLE in 2026-Q2. Files are loaded with
+  per-file schema detection, validated against a source contract and cast explicitly to one target schema.
+  → [source schema](docs/source-schema.md)
+- **Correct aggregation.** Mart averages are weighted by test counts; latency outliers are excluded only from
+  latency averages, never from counts or speeds. Covered by SQL tests on synthetic BigQuery tables.
+  → [testing](docs/testing.md)
+- **Environment isolation.** Separate projects, state prefixes and CI identities per environment instead of
+  Terraform workspaces; local Terraform runs only through [`scripts/tf.ps1`](scripts/tf.ps1), which pins
+  backend, variables and project and runs the policy before apply. Prefixes do not isolate access to the
+  shared state bucket.
+- **Learning from failures.** A cross-environment plan once deleted DEV; the write-up shows why each barrier
+  failed and which controls were added (project rule P12, protection rule P13, address-specific allowances).
+  → [incidents](docs/incidents/), [lessons learned](docs/lessons-learned.md)
+
+## Repository layout
+
+```text
+bootstrap/        ops project: state bucket, WIF, CI service accounts, shared Artifact Registry, budget
+infra/            one root module, applied per environment (env/<env>.tfvars + env/<env>.gcs.tfbackend)
+modules/          network · storage · bigquery · iam · secrets · ingest_job
+app/              Python ingestion application, Dockerfile, unit and SQL tests
+schemas/          BigQuery schemas and the source contract shared by Terraform and the app
+scripts/          check_plan.py (plan policy), check_image_tag.py, check_bootstrap_plan.py, tf.ps1 wrapper
+docs/             architecture, security, runbook, testing, data quality, cost, incidents, screenshots
+.gitlab-ci.yml    lint → test → plan → policy → apply → verify → promote
+```
 
 ## Environments
 
-| Environment | Current status | Raw retention | Scheduler |
+| Environment | Status | Raw retention in configuration | Scheduler in configuration |
 | --- | --- | --- | --- |
 | DEV | Hibernated for demonstrations | 30 days | Paused |
 | TEST | Destroyed on `2026-12-03` | 30 days in configuration | Paused |
-| PROD | Destroyed on `2026-12-02` | No automatic raw-object expiration in configuration | Paused |
+| PROD | Destroyed on `2026-12-02` | No expiration; deletion protection on | Paused |
 
-The configured data region is `europe-southwest1`; the Scheduler region is
-`europe-west1`. The region bounding box is configurable and defaults to an
-approximation of the Iberian Peninsula.
+Configuration differs only through `infra/env/<env>.tfvars`. Data region `europe-southwest1`; Cloud Scheduler
+runs in `europe-west1`.
 
 ## Security
 
-See [docs/security.md](docs/security.md) for the controls and verification
-details:
+Details: [docs/security.md](docs/security.md).
 
-- GitLab authenticates to Google Cloud using WIF; service-account keys are not
-  used. Each environment has separate plan and apply service accounts.
-- The runtime service account has scoped access to its raw bucket, BigQuery
-  dataset/job execution and its alert secret.
-- Terraform creates the Secret Manager container, not the Telegram secret
-  value. Secret payloads are added manually and are not represented in
-  Terraform state.
-- Plan policy P0-P14 checks full environment plans. Address-specific
-  `infra/<env>.allow-destroy` files are used for reviewed exceptions; the
-  policy reports allowed PROD protection relaxations as `ALLOW [P11]`.
+- GitLab authenticates to Google Cloud with WIF, without service-account keys.
+- Per environment: a plan identity and an apply identity usable only from protected refs. Plan identities
+  have shared state-bucket write access; see [security](docs/security.md#gitlab-wif-and-ci-role-catalogue).
+- The runtime service account can read and write its raw bucket and dataset, and read its alert secret.
+- Terraform creates the secret container; the secret value is added by hand and never appears in state.
+- Human access (impersonation, IAP) is granted only in DEV and TEST; direct data access in PROD is break-glass
+  by the project owner.
 
 ## Testing
 
-The CI configuration includes Terraform formatting/validation/TFLint and
-mocked Terraform tests, Python/Ruff tests, BigQuery `test:sql`, per-environment
-plan/policy jobs, image guards and DEV post-apply verification. The operator
-has verified end-to-end main pipelines, including the SQL tests and promotion
-jobs listed in the status banner. See [docs/testing.md](docs/testing.md) for
-coverage boundaries and [docs/incidents/](docs/incidents/) for operational
-context.
+Details and coverage boundaries: [docs/testing.md](docs/testing.md).
 
-## Cost and teardown
+| Level | Tool |
+| --- | --- |
+| Style and syntax | `terraform fmt` / `validate`, TFLint, Ruff |
+| Terraform modules | `terraform test` with mocked providers |
+| Plan policy | `check_plan.py` on every environment plan, plus its own unit tests |
+| Application | pytest unit tests (no network, no GCP) |
+| SQL | `test:sql`: production SQL files run on synthetic BigQuery tables in DEV (both schema eras, NULLs, outliers) |
+| After deploy | `verify:dev`: forced rebuild of one quarter per schema era; `apply:test` depends on it |
 
-Project-wide billing totals and placeholders are in
-[docs/cost.md](docs/cost.md#project-totals). The cost guide also describes
-known billable resources and hibernation costs. For environment destruction,
-partial-destroy recovery and full teardown boundaries, follow
-[the runbook teardown section](docs/runbook.md#tear-down-an-environment).
-Full teardown of the remaining projects and shared resources is planned for
-early January 2027.
+## Cost
+
+Billing report for the whole project (90-day view, `2026-12-03`):
+
+| By service | Usage | | By project | Usage |
+| --- | --- | --- | --- | --- |
+| Cloud Storage | €0.47 | | dep-2610-dev | €0.28 |
+| Cloud Run | €0.15 | | dep-2610-test | €0.18 |
+| Artifact Registry | €0.01 | | dep-2610-prod | €0.18 |
+| Others (BigQuery, Logging, Secret Manager, Networking) | €0.00 | | dep-2610-ops | €0.01 |
+
+The reports show a €0.00 subtotal after savings; their rounded service and project amounts do not sum to
+the same total. Screenshots:
+[by service](docs/screenshots/06_billing-by-service.PNG), [by project](docs/screenshots/07_billing-by-project.PNG);
+notes in [docs/cost.md](docs/cost.md).
 
 ## How to reproduce
 
-Follow these steps in order; commands and prerequisites are linked rather
-than duplicated here.
+1. Create and link the projects, authenticate with ADC: [setup](docs/setup.md#3-create-the-projects-and-link-billing).
+2. Apply shared infrastructure with `scripts/tf.ps1 -Root bootstrap`:
+   [bootstrap runbook](docs/runbook.md#bootstrap-only-through-scriptstfps1--root-bootstrap).
+3. Configure protected `main` and CI settings: [GitLab settings](docs/runbook.md#gitlab-settings).
+4. Open a merge request and check the plan and policy jobs:
+   [MR verification](docs/runbook.md#verify-positive-and-negative-behavior).
+5. Build and publish the image: [image release](docs/runbook.md#2-build-and-push-the-tfvars-selected-tag).
+6. Promote `apply:dev` → `verify:dev` → `apply:test` → `apply:prod`:
+   [apply chain](docs/runbook.md#promote-dev---test---prod).
+7. Add the Telegram secret value and test one alert: [secret runbook](docs/runbook.md#telegram-alert-secret).
 
-1. Create/link the projects, authenticate with ADC and review source/license
-   constraints in [docs/setup.md](docs/setup.md#3-create-the-projects-and-link-billing).
-2. Plan and apply shared infrastructure with
-   `scripts/tf.ps1 -Root bootstrap` as documented in
-   [the bootstrap runbook](docs/runbook.md#bootstrap-only-through-scriptstfps1--root-bootstrap).
-3. Configure WIF variables, protected `main`, runners and access in
-   [GitLab settings](docs/runbook.md#gitlab-settings).
-4. Open a same-project MR and inspect the first MR pipeline and policy
-   artifacts using [the MR verification procedure](docs/runbook.md#verify-positive-and-negative-behavior).
-5. Build and publish the selected image using
-   [the image release procedure](docs/runbook.md#2-build-and-push-the-tfvars-selected-tag).
-6. Promote through `apply:dev` -> `verify:dev` -> `apply:test` -> `apply:prod`
-   as described in [the apply chain](docs/runbook.md#promote-dev---test---prod).
-7. Add the environment's Telegram secret version by hand and test delivery
-   using [the secret runbook](docs/runbook.md#telegram-alert-secret).
+Teardown, recovery of a partial destroy and recreating an environment:
+[runbook](docs/runbook.md#tear-down-an-environment).
 
 ## Known limitations
 
-- A rectangular bounding box approximates the configured region; it is not a
-  polygonal or administrative-boundary filter.
-- The quarterly source has schema drift in 2026-Q2: the down/up latency
-  physical types change from INT32 to DOUBLE. See
-  [the footer evidence](docs/source-schema.md).
-- SQL integration tests and `verify:dev` execute only in DEV.
-- Cloud Run jobs use the data region `europe-southwest1`; Cloud Scheduler is
-  configured in `europe-west1`.
-- The container image is built and published manually, not by CI.
-- This is a single-person project; GitLab protected environments/deployment
-  approvals are paid features and are not configured.
-- The optional IAP demo VM's SSH path is not claimed as live-verified. The
-  Artifact Registry cleanup policy remains in dry-run mode; live cleanup is
-  not claimed.
+- The region filter is a rectangular bounding box, not an administrative boundary.
+- SQL integration tests and `verify:dev` run only in DEV.
+- The container image is built and pushed manually; CI only verifies it.
+- Single-maintainer project: GitLab protected environments and deployment approvals are paid features and are not
+  used; promotion is gated by protected `main`, protected-ref WIF trust and manual applies.
+- Not exercised live: SSH through the optional IAP demo VM; the Artifact Registry cleanup policy outside dry-run.
 
 ## What is NOT here
 
-- Shared VPC (requires an Organization), hub-and-spoke networking, Hive/Hadoop,
-  Dataproc, GKE, Cloud Composer, FTP ingestion, or an authenticated REST API
-  source.
-- DNS, VPN, load balancing, Cloud NAT or Vertex AI.
-- Image build in CI, GitLab protected environments/approvals (paid), or
-  OPA-style policy-as-code.
+- Shared VPC (requires a GCP Organization), hub-and-spoke networking, DNS, VPN, load balancing, Cloud NAT.
+- Hive/Hadoop, Dataproc, GKE, Cloud Composer, Vertex AI.
+- FTP or authenticated REST API sources (the source is file-based).
+- Image build in CI, OPA-style policy-as-code.
 
 ## Data attribution
 
-Source: [Speedtest by Ookla Open Data](https://github.com/teamookla/ookla-open-data),
-provided under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
-Use is non-commercial; attribution and ShareAlike obligations apply. No real
-source data files are committed. Column mappings follow
-[the source schema](docs/source-schema.md).
+Source: [Speedtest by Ookla Open Data](https://github.com/teamookla/ookla-open-data), licensed under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). Non-commercial use with attribution and
+ShareAlike; no source data files are committed to this repository.
+
+The code is licensed under [MIT](LICENSE); the separate CC BY-NC-SA 4.0 data license applies to the source data.
 
 ## Lessons learned
 
-See [docs/lessons-learned.md](docs/lessons-learned.md) for implementation and
-operational lessons, including environment isolation, raw-data retention and
-reviewed teardown exceptions.
+The most useful ones are collected in [docs/lessons-learned.md](docs/lessons-learned.md): environment isolation
+without workspaces, why a safeguard must work the same way locally and in CI, reviewed and single-use teardown
+exceptions, and how raw-data retention limits a regression check.

@@ -47,8 +47,9 @@ STRING represents the source Arrow large_string columns. `tile` remains WKT,
 not a BigQuery GEOGRAPHY value. Derived speeds use decimal Mbps (`kbps / 1000`).
 Weighted mart latencies use FLOAT even where the source metric is INTEGER.
 The application's [build command](../../app/BUILD.md) implements aggregations,
-quality checks and transactional data population; live BigQuery execution is
-still unverified. Terraform creates the tables but does not run those jobs.
+quality checks and transactional data population. BigQuery loads, transactions
+and the mart have run live; Terraform creates the tables but does not run those
+jobs. See [testing](../../docs/testing.md).
 
 There is no shared external table. The application loads one raw object at a
 time with autodetection into an expiring `stg_raw_<type>_<yyyy>q<q>` table and

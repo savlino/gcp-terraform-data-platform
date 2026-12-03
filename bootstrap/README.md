@@ -50,7 +50,7 @@ Use the narrowest applicable scope and verify current role permissions in Google
 | `run.googleapis.com` | Dev, test, prod | Run the ingestion workload as a Cloud Run Job. |
 | `cloudscheduler.googleapis.com` | Dev, test, prod | Trigger the weekly ingestion job. |
 | `iap.googleapis.com` | Dev, test, prod | Enable optional IAP TCP access to the demo VM. |
-| `secretmanager.googleapis.com` | Dev, test, prod | Store the alert webhook secret. |
+| `secretmanager.googleapis.com` | Dev, test, prod | Store the Telegram alert secret (bot token and chat ID). |
 | `artifactregistry.googleapis.com` | Ops, dev, test, prod | Ops hosts shared images; environment API activation is retained for compatibility. |
 | `logging.googleapis.com` | Dev, test, prod | Provide access to application and managed-service logs. |
 

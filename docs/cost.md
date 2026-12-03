@@ -2,23 +2,22 @@
 
 ## Project totals
 
-Whole-project billing values to transcribe from
-[06_billing-by-service.PNG](screenshots/06_billing-by-service.PNG) and
-[07_billing-by-project.PNG](screenshots/07_billing-by-project.PNG):
+Billing report for the whole project (90-day view, `2026-12-03`):
 
-| Measure | Value |
-| --- | --- |
-| Total | `<amount>` |
-| By service | `<...>` |
-| By project | `<...>` |
-| Credits used | `<...>` |
+| By service | Usage | | By project | Usage |
+| --- | --- | --- | --- | --- |
+| Cloud Storage | €0.47 | | dep-2610-dev | €0.28 |
+| Cloud Run | €0.15 | | dep-2610-test | €0.18 |
+| Artifact Registry | €0.01 | | dep-2610-prod | €0.18 |
+| Others (BigQuery, Logging, Secret Manager, Networking) | €0.00 | | dep-2610-ops | €0.01 |
 
-Replace the placeholders with the values and reporting period shown in the
-Billing reports; do not infer totals from Terraform estimates. The configured
-cost categories to reconcile against those reports are Cloud Run Job executions,
-BigQuery queries and storage, GCS raw-object storage, Artifact Registry image
-storage, and Cloud Logging. The report screenshots are indexed in
-[docs/screenshots/README.md](screenshots/README.md).
+The reports show a €0.00 subtotal after savings; their rounded service and
+project amounts do not sum to the same total. The exact total usage and type of
+savings are not shown. Separately, the operator recorded €0.64 total usage and
+€0.49 credits used for `2026-10-15`–`2026-12-03`; these figures are not
+independently established by the screenshots. See
+[by service](screenshots/06_billing-by-service.PNG) and
+[by project](screenshots/07_billing-by-project.PNG).
 
 ### Expected hibernation cost
 

@@ -171,8 +171,9 @@ $LASTEXITCODE
 ```
 
 Expected second plan: **No changes**, exit code **0** (2 means changes, 1 means
-an error). Terraform outputs the raw bucket, dataset and table IDs. These cloud
-checks have not been run by the assistant.
+an error). Terraform outputs the raw bucket, dataset and table IDs. DEV was
+deployed through `plan:dev`, `policy:dev` and `apply:dev`; see the
+[incident write-up](../docs/incidents/2026-10-29-cross-env-plan.md).
 
 Do not enable the job until its image exists and the secret has a value.
 Follow the [scheduled Cloud Run runbook](../docs/runbook.md#scheduled-cloud-run-ingestion)

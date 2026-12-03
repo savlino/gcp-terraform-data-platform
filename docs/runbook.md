@@ -545,7 +545,7 @@ Verify: after each apply, re-run the pipeline; `plan:<env>` must print
 `No changes.`, and `terraform state list` must show the same resource addresses
 in all three projects (outputs differ only by project/CIDR names). Negative:
 the operator verified that `apply:prod` remains blocked until `apply:test`
-succeeds ([screenshot to be added](screenshots/apply-prod-blocked.png)).
+succeeds ([screenshot](screenshots/apply-prod-blocked.png)).
 Deleting `infra/prod.plan.sha` from a copied artifact to check the guard has
 not been run live; no unit test covers that artifact-tampering check.
 
@@ -1623,8 +1623,8 @@ exit code before any network calls. Unit tests also verify that a synthetic
 Parquet file missing `devices` fails before transfer, interrupted transfers
 abort, and unchanged/changed ETag decisions are idempotent.
 
-Live transfer, Cloud Run execution and regional source coverage have not been
-verified by the assistant. Only local mocked tests were run.
+Ingestion jobs have run live in DEV, TEST and PROD. The specific regional
+coverage and negative checks above must be verified for the selected source data.
 
 ## Curated build
 

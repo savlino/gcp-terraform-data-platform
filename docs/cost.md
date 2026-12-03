@@ -1,5 +1,35 @@
 # Cost notes
 
+## Project totals
+
+Whole-project billing values to transcribe from
+[06_billing-by-service.PNG](screenshots/06_billing-by-service.PNG) and
+[07_billing-by-project.PNG](screenshots/07_billing-by-project.PNG):
+
+| Measure | Value |
+| --- | --- |
+| Total | `<amount>` |
+| By service | `<...>` |
+| By project | `<...>` |
+| Credits used | `<...>` |
+
+Replace the placeholders with the values and reporting period shown in the
+Billing reports; do not infer totals from Terraform estimates. The configured
+cost categories to reconcile against those reports are Cloud Run Job executions,
+BigQuery queries and storage, GCS raw-object storage, Artifact Registry image
+storage, and Cloud Logging. The report screenshots are indexed in
+[docs/screenshots/README.md](screenshots/README.md).
+
+### Expected hibernation cost
+
+DEV's Scheduler is paused and raw objects have a 30-day lifecycle. The main
+expected hibernation costs are storage for DEV raw objects until they expire and
+storage for retained tagged images in the shared ops Artifact Registry.
+Scheduled job executions are paused; manually triggered executions and any
+remaining billable services can still incur charges. This is not a measured
+estimate and is not a zero-cost guarantee. Verify in Billing reports after
+2-3 days.
+
 ## Temporary IAP VM
 
 The optional `e2-micro` demo in `europe-southwest1-a` is not eligible for the

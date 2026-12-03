@@ -203,12 +203,32 @@ Before you start:
 - **PROD keeps all three protections on.** Remove them first through a reviewed
   MR to `infra/env/prod.tfvars` (`force_destroy = true`,
   `deletion_protection = false`, `delete_contents_on_destroy = true`), merge
-  and apply it through the normal promotion; only then run the destroy.
-  **Known gap:** that MR fails `policy:prod` by design (P11 requires the
-  protections in PROD, P13 rejects relaxing them, and CI uses no allow file).
-  There is no reviewed path for a PROD teardown yet; it needs a policy change
-  first. Do not work around it by editing the plan or by applying PROD from a
-  workstation; there is no global override to fall back on.
+  and apply it through the normal promotion; only then run the destroy. For the
+  reviewed protection-relaxation MR, include `infra/prod.allow-destroy` with
+  these exact Terraform addresses, one per line:
+
+  ```text
+  module.bigquery.google_bigquery_table.native["load_log"]
+  module.bigquery.google_bigquery_table.native["mart_quarterly_performance"]
+  module.bigquery.google_bigquery_table.native["ookla_tiles"]
+  module.storage.google_storage_bucket.raw
+  ```
+
+  The PROD policy job reads this file from the MR and prints `ALLOW [P11]` for
+  the protected tables and raw bucket. Merge the reviewed MR, then run
+  `apply:prod` on `main` to apply the protection changes. Do not edit a saved
+  plan or apply PROD from a workstation.
+
+  After that apply, run
+  `.\scripts\tf.ps1 -Env prod -Action destroy -AllowProd`. Network deletion can
+  time out after other resources have already been deleted; rerun the destroy
+  command to resume. P0 accepts a resumed partial destroy as long as the plan
+  still contains managed changes. When the teardown is complete, open an MR
+  restoring the PROD protection values and deleting `infra/prod.allow-destroy`.
+  The allow-file stale-entry check requires removal after the exception is no
+  longer used. Merge that cleanup change, but **never press `apply:prod` after
+  the teardown**: an empty PROD state plus the restored configuration would
+  recreate the environment.
 
 Not recreated automatically by a later apply:
 
@@ -227,9 +247,124 @@ Rebuild: `.\scripts\tf.ps1 -Env <env> -Action plan`, review, `-Action apply`,
 add the secret version, then verify as after a first deployment. For PROD,
 restore the protections in the same MR that rebuilds it.
 
+### Wake DEV up for a demo
+
+The DEV schedule stays paused. These steps authenticate locally, check the
+Terraform plan, refresh raw objects that may have expired under the 30-day
+retention rule, then force-build one quarter and verify the load log and alert.
+Use the authorized operator identity described in [setup](setup.md).
+
+**PowerShell 7 on Windows:**
+
+```powershell
+gcloud auth login
+gcloud auth application-default login
+.\scripts\tf.ps1 -Env dev -Action plan
+# Review the plan; do not apply unexpected changes.
+$operator = Read-Host 'Authorized Cloud Run execution service account email'
+if (-not $operator) { throw 'Operator SA email is empty' }
+gcloud run jobs execute dev-ingest --project=dep-2610-dev --region=europe-southwest1 `
+  --impersonate-service-account=$operator '--args=sync,--type,all' --wait
+if ($LASTEXITCODE -ne 0) { throw 'DEV raw resync failed' }
+gcloud run jobs execute dev-ingest --project=dep-2610-dev --region=europe-southwest1 `
+  --impersonate-service-account=$operator '--args=build,--type,mobile,--quarter,2025-Q4,--force' --wait
+if ($LASTEXITCODE -ne 0) { throw 'DEV forced build failed' }
+$env:TF_DATA_DIR = Join-Path (Resolve-Path .\infra).Path '.terraform-dev'
+$runtime = terraform -chdir=infra output -raw runtime_service_account_email
+if ($LASTEXITCODE -ne 0 -or -not $runtime) { throw 'Runtime SA output is empty' }
+$sql = 'SELECT network_type, quarter_start, status, loaded_row_count FROM `dep-2610-dev.network_perf.load_log` WHERE network_type = ''mobile'' AND quarter_start = DATE ''2025-10-01'' ORDER BY loaded_at DESC LIMIT 1'
+bq --impersonate_service_account=$runtime --project_id=dep-2610-dev --location=europe-southwest1 `
+  query --use_legacy_sql=false --maximum_bytes_billed=10737418240 $sql
+if ($LASTEXITCODE -ne 0) { throw 'Load-log verification failed' }
+```
+
+Confirm the query returns a `SUCCESS` row for `2025-Q4`, then confirm the build
+summary arrived in the Telegram chat. If that quarter is not available in raw
+storage after sync, use a quarter listed by the job logs and substitute its
+`YYYY-QN` value and quarter-start date in the build and query commands.
+
+### Recreate TEST or PROD
+
+1. If the project's auto-created `default` network exists, inspect and remove
+   only that network by following
+   [Remove only the auto-created default network](#remove-only-the-auto-created-default-network).
+2. Merge the intended environment configuration to protected `main`, then use
+   the promotion chain: `apply:dev` and `verify:dev` before `apply:test`;
+   `apply:test` before `apply:prod`. Do not skip the preceding manual job.
+3. Add a new `alert-telegram` secret version by hand, following
+   [Add a secret version](#add-a-secret-version) and substituting the target
+   environment's project (`dep-2610-test` or `dep-2610-prod`; the example
+   currently defaults to DEV). Terraform recreates the empty secret container,
+   not its value.
+4. For TEST, execute one bounded raw sync for mobile, inspect the job logs for
+   the selected quarter, then run a forced build for that same quarter. `--limit`
+   belongs to `sync`; the application does not accept `--limit` on `run` or
+   `build`.
+
+   **PowerShell 7 on Windows:**
+
+   ```powershell
+   $project = 'dep-2610-test'
+   $operator = Read-Host 'Authorized Cloud Run execution service account email'
+   if (-not $operator) { throw 'Operator SA email is empty' }
+   gcloud run jobs execute test-ingest --project=$project --region=europe-southwest1 `
+     --impersonate-service-account=$operator '--args=sync,--type,mobile,--limit,1' --wait
+   if ($LASTEXITCODE -ne 0) { throw 'Bounded raw sync failed' }
+   # Read the execution logs to select the quarter that was transferred.
+   $quarter = Read-Host 'Transferred quarter from the sync execution logs (YYYY-QN)'
+   if ($quarter -notmatch '^(?<year>\d{4})-Q(?<q>[1-4])$') { throw 'Quarter must be YYYY-QN' }
+   $month = 1 + 3 * ([int]$Matches.q - 1)
+   $quarterStart = '{0:D4}-{1:D2}-01' -f ([int]$Matches.year), $month
+   gcloud run jobs execute test-ingest --project=$project --region=europe-southwest1 `
+     --impersonate-service-account=$operator "--args=build,--type,mobile,--quarter,$quarter,--force" --wait
+   if ($LASTEXITCODE -ne 0) { throw 'Forced build failed' }
+   $env:TF_DATA_DIR = Join-Path (Resolve-Path .\infra).Path '.terraform-test'
+   $runtime = terraform -chdir=infra output -raw runtime_service_account_email
+   if ($LASTEXITCODE -ne 0 -or -not $runtime) { throw 'Runtime SA output is empty' }
+   $sql = "SELECT network_type, quarter_start, status, loaded_row_count FROM ``$project.network_perf.load_log`` WHERE network_type = 'mobile' AND quarter_start = DATE '$quarterStart' ORDER BY loaded_at DESC LIMIT 1"
+   bq --impersonate_service_account=$runtime --project_id=$project --location=europe-southwest1 `
+     query --use_legacy_sql=false --maximum_bytes_billed=10737418240 $sql
+   if ($LASTEXITCODE -ne 0) { throw 'Load-log verification failed' }
+   ```
+
+   Verify the selected quarter has a successful `load_log` row and confirm one
+   corresponding build alert arrived in Telegram.
+
+5. For PROD, use an identity authorized to execute the job with overrides and
+   read Cloud Logging. Select one available mobile quarter at or after
+   `MIN_QUARTER`; the command limits sync and build to that quarter and forces
+   publication, including when its watermark is already current.
+
+   **PowerShell 7 on Windows:**
+
+   ```powershell
+   $quarter = Read-Host 'Available mobile quarter (YYYY-QN)'
+   if ($quarter -notmatch '^\d{4}-Q[1-4]$') { throw 'Quarter must be YYYY-QN' }
+   gcloud run jobs execute prod-ingest --region=europe-southwest1 --project=dep-2610-prod `
+     "--args=run,--type,mobile,--quarter,$quarter,--force" --wait
+   if ($LASTEXITCODE -ne 0) { throw 'PROD ingestion execution failed' }
+   gcloud run jobs executions list --job=prod-ingest --region=europe-southwest1 `
+     --project=dep-2610-prod --limit=5
+   if ($LASTEXITCODE -ne 0) { throw 'Could not list PROD executions' }
+   gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="prod-ingest"' `
+     --project=dep-2610-prod --freshness=24h --limit=200 --format=json
+   if ($LASTEXITCODE -ne 0) { throw 'Could not read PROD job logs' }
+   ```
+
+   Match the execution printed by `execute` to its successful status and logs.
+   Check its DQ rule lines, `Published mobile ... DQ=PASS` and build summary,
+   then confirm the corresponding PROD Telegram summary arrived. The job does
+   not log a separate `load_log` row: the publication log follows the committed
+   [transaction](../app/src/ingest/sql/publish.sql) that writes `SUCCESS` to
+   `load_log`. A successful execution alone does not prove notification delivery.
+   Direct PROD data queries are break-glass only, read-only, by the project Owner
+   granted outside Terraform when the project was created; they are not part of
+   the normal procedure.
+
 ## GitLab WIF bootstrap and MR plans
 
-This section is deployment guidance, not a record of live federation.
+This section is deployment guidance. The operator verified keyless WIF for
+plan and apply identities in the main pipelines.
 Configuration uses lint/test/plan/policy for DEV/TEST/PROD, plus manual apply
 promotion (`apply:dev` -> `apply:test` -> `apply:prod`) on protected `main`.
 Read the [role catalogue and shared-state warning](security.md#gitlab-wif-and-ci-role-catalogue)
@@ -321,9 +456,9 @@ access can conceal missing explicit grants; it is not proof of least privilege.
    changes to CI, Terraform and lockfiles before running them. Same-project
    unprotected MR code still gets state **write/delete access across the shared
    bucket**. Never run untrusted fork code with parent-project credentials.
-5. Keep the weekly schedule paused during any deployment handover. This pipeline
-   neither publishes an image nor applies infrastructure. A future apply step
-   must plan for the saved artifact's Terraform version and commit.
+5. Keep the weekly schedule paused during any deployment handover. The image is
+   built and published manually; the configured main pipeline performs the
+   reviewed apply promotion using its saved, commit-matched plans.
 
 ### Exact auth flow (Bash in the CI SDK image)
 
@@ -357,7 +492,8 @@ Open a same-project MR from an unprotected branch. Expected automatic jobs:
 are provider-mocked and make no GCP calls. The cloud plan refreshes DEV state
 with `ci-plan-dev`; review and download its restricted plan artifact. There
 must be **no apply job**. Fork MRs run static checks, not cloud plans.
-No live pipeline success is claimed until you run this.
+The operator has verified end-to-end main pipelines; this checklist remains
+the procedure for checking an MR pipeline and its restricted artifacts.
 
 Run the optional manual `verify:unprotected-apply-denied` job in that MR.
 It first authenticates `ci-plan-dev` and forces an access-token refresh (printed
@@ -408,9 +544,10 @@ Prerequisites (not done by this repository change):
 Verify: after each apply, re-run the pipeline; `plan:<env>` must print
 `No changes.`, and `terraform state list` must show the same resource addresses
 in all three projects (outputs differ only by project/CIDR names). Negative:
-start `apply:prod` before `apply:test` succeeded (it stays blocked), or delete
-`infra/prod.plan.sha` from a copied artifact and see the guard fail. Neither
-has been run live.
+the operator verified that `apply:prod` remains blocked until `apply:test`
+succeeds ([screenshot to be added](screenshots/apply-prod-blocked.png)).
+Deleting `infra/prod.plan.sha` from a copied artifact to check the guard has
+not been run live; no unit test covers that artifact-tampering check.
 
 ### Post-apply verification (`verify:dev`)
 
@@ -439,9 +576,9 @@ alert.
 
 Change the quarters through the top-level variables in `.gitlab-ci.yml`, or for
 one run as pipeline variables; the job rejects values that are not `YYYY-QN`.
-On failure: read the Cloud Run execution logs (the job name and execution ID
-are printed), fix the cause, and retry `verify:dev`. Do not skip it to unblock
-`apply:test`. Not yet run in a pipeline.
+The operator verified this job in main pipelines. On failure: read the Cloud
+Run execution logs (the job name and execution ID are printed), fix the cause,
+and retry `verify:dev`. Do not skip it to unblock `apply:test`.
 
 ## Per-file schema migration
 
@@ -796,8 +933,10 @@ anything fails, treat teardown as outstanding; there is no automatic TTL.
 
 ## Scheduled Cloud Run ingestion
 
-These are **manual PowerShell on Windows** procedures, not evidence of a live
-deployment. See [module inputs and limits](../modules/ingest_job/README.md).
+These are **manual PowerShell on Windows** procedures for repeat checks. The
+operator verified that Cloud Run jobs ran in DEV, TEST and PROD; that fact does
+not imply every optional check below was performed. See
+[module inputs and limits](../modules/ingest_job/README.md).
 Use `enable_ingest_job = false` for initial image-first provisioning: bootstrap
 creates the shared ops repository; infra creates no job or schedule until enabled.
 For an existing job, follow the migration below before changing its image.

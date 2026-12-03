@@ -3,9 +3,10 @@
 The current application implements raw ingestion and curated builds. Terraform
 defines the destination infrastructure; Python performs discovery, incremental
 decisions, source schema validation, streaming transfer and staged transforms.
-Local unit tests use synthetic
-data and mocked cloud services; they do not establish that the live deployment
-or cross-cloud transfer has been verified.
+Local unit tests use synthetic data and mocked cloud services; they do not by
+themselves establish live behavior. The operator reports successful ingestion
+and `load_log` entries in DEV, TEST and PROD; see the [PROD job executions](screenshots/01_job-executions.png)
+and [PROD mart query](screenshots/02_prod-mart-query.png).
 
 The source is public AWS S3 in `us-west-2`, destination storage is configured
 in GCP `europe-southwest1`, and cross-cloud transfer uses public HTTPS without
@@ -136,8 +137,9 @@ Telegram summaries use the JSON secret and Bot API without logging credential-
 bearing URLs or notification exception text. Notification failures are warnings.
 Build dry-run reads watermarks but performs no data writes or notifications.
 See [build behavior and recovery](../app/BUILD.md) for thresholds, transaction
-boundaries and single-writer limitations. This path has local test coverage,
-not verified live BigQuery execution.
+boundaries and single-writer limitations. The operator reports live successful
+loads in all three environments; [SQL tests and DEV post-apply checks](testing.md)
+describe the additional coverage and its limits.
 
 Watermarks fingerprint source ETags, not the read implementation. After this
 change, force a rebuild across **both** physical-type eras and network types;
@@ -227,17 +229,21 @@ provider and per-environment `ci-plan-*` / `ci-apply-*` accounts (DEV first).
 The provider checks the exact GitLab project path and explicit audience; plan
 trust selects that project and apply trust additionally requires a protected ref.
 GitLab jobs exchange short-lived ID tokens for SA credentials, never keys.
-MR lint/mock tests run without cloud credentials; same-project DEV plans use
-the plan identity. There are no apply jobs yet. Shared state-bucket access and
-the breadth of predefined deployment roles are deliberate limitations, described
-in [security](security.md#gitlab-wif-and-ci-role-catalogue).
+MR lint/mock tests run without cloud credentials; same-project plans use the
+environment's plan identity. The operator reports that `apply:dev`, `apply:test`
+and `apply:prod` ran on `main` as their respective `ci-apply-<env>` identities
+through WIF. `verify:dev` runs automatically after each successful `apply:dev`;
+see the [promotion runbook](runbook.md#promote-dev---test---prod) and
+[testing matrix](testing.md). Shared state-bucket access and the breadth of
+predefined deployment roles are deliberate limitations, described in
+[security](security.md#gitlab-wif-and-ci-role-catalogue).
 
 ## Not implemented
 
-Live Cloud Run/Scheduler and private-network/IAP verification remain unverified;
-live WIF/pipeline execution, CI applies and a distributed application execution
-lock are not verified/implemented. Raw files are global;
-regional filtering applies during the build and does not reduce global transfer.
+Scheduler-triggered execution and private-network/IAP verification are not
+established by the reported Cloud Run job runs. A distributed application
+execution lock is not implemented. Raw files are global; regional filtering
+applies during the build and does not reduce global transfer.
 
 See the [runbook](runbook.md#raw-ingestion) for manual DEV verification
 and [lessons learned](lessons-learned.md) for idempotence-test pitfalls.

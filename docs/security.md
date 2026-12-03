@@ -1,10 +1,13 @@
 # Identities, federation and least privilege
 
-This document describes Terraform configuration, not verified live permissions.
-The runtime account is separate from the existing Terraform deployment identity.
-There are no service-account keys. All grants use additive `*_iam_member`
-resources; inherited organization/folder/project policies still affect effective
-permissions and must be checked separately.
+This document describes the configured IAM and policy controls and distinguishes
+them from live permission checks. The operator verified keyless WIF for plan and
+apply identities in main pipelines. The runtime account is separate from the
+Terraform deployment identities. There are no service-account keys. All grants
+use additive `*_iam_member` resources; inherited organization/folder/project
+policies still affect effective permissions and must be checked separately.
+
+Direct PROD data queries are break-glass only, read-only, by the project Owner granted outside Terraform at project creation; they are not part of normal procedures.
 
 ## Plan policy checks
 
@@ -14,15 +17,17 @@ standard library only, accepts UTF-8 with or without a PowerShell BOM, and
 examines only `resource_changes` entries with `mode == "managed"`.
 
 **Scope boundary:** run this checker against `infra` plans, not `bootstrap`.
-Bootstrap has no environment BigQuery dataset (required by P0), and its ops
-labels do not match an environment's P9 label check. Its CI/deployer IAM needs
+Bootstrap has no environment BigQuery dataset (required by P0 in normal plan
+mode), and its ops labels do not match an environment's P9 label check. P0
+allows a non-empty partial `--destroy-mode` plan so a timed-out destroy can
+resume; an empty destroy plan still fails. Bootstrap CI/deployer IAM needs
 separate review. The current plan SAs use predefined metadata roles, not the
 basic `roles/viewer` role; if that role were present, P4 would reject it too.
 Do not weaken the environment rules to make a bootstrap plan pass.
 
 | ID | Check | Applies to |
 | --- | --- | --- |
-| P0 | At least one managed resource change and one `google_bigquery_dataset`; otherwise "check would pass vacuously". | Whole plan, including no-op managed entries |
+| P0 | At least one managed resource change; normal plans also require a `google_bigquery_dataset`, otherwise "check would pass vacuously". In destroy mode a non-empty partial plan is accepted so a resumed teardown need not still contain the dataset. | Whole plan, including no-op managed entries |
 | P1 | No `google_secret_manager_secret_version`; secret values must never enter state. | All managed changes, including deletes |
 | P2 | No `google_service_account_key`. | All managed changes, including deletes |
 | P3 | No resource type ending in `_iam_binding` or `_iam_policy`. | All managed changes, including deletes |

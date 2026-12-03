@@ -2,8 +2,7 @@
 
 Notes collected while building this project, in the order a reader would hit them.
 Each entry: what happened, how it was fixed, and the takeaway. Links point to the documentation
-the fix is based on. Items in the last section were not encountered yet; they come from the
-data provider's documentation and shaped the design.
+the fix is based on. The data source notes are based on provider documentation and shaped the design.
 
 ## Local environment (Windows, PowerShell)
 
@@ -387,8 +386,26 @@ successful live rollout.
   in CI. `.gitignore` contained `*.allow-destroy`, so the file never reached the commit, and the CI policy job did
   not pass an allow file at all. The global `--allow-destroy` flag and `ALLOW_DESTROY` variable were still
   accepted by the script.
-- **Fix:** allow files under `infra/env/` and `bootstrap/` are excluded from the ignore rule and committed; the CI
+- **Fix:** `infra/*.allow-destroy` and `bootstrap/allow-destroy` are excluded from the ignore rule and committed; the CI
   policy job passes `--allow-destroy-file` when the file for its environment exists and logs which file it uses;
   the global flag and variable were removed from the script.
 - **Takeaway:** a safety mechanism must work the same way locally and in CI, and an exception must be visible in
   review. A check that only runs on one path, or an exception file that git ignores, is a gap, not a control.
+
+### Hibernation outlasted raw-object retention
+
+- **What happened:** DEV's 30-day raw-object lifecycle removed the source files during hibernation. `build --force` and the `verify:dev` regression job need those raw files; the load log is not a raw-data backup.
+- **Fix:** before a demonstration or a forced DEV regression, re-sync raw objects, then build the selected quarter. The runbook's [Wake DEV up for a demo](runbook.md#wake-dev-up-for-a-demo) procedure does this explicitly.
+- **Takeaway:** hibernation preserves infrastructure, not data whose lifecycle expiration continues while jobs are paused.
+
+### A PROD destroy can stop partway through network deletion
+
+- **What happened:** PROD teardown timed out while deleting network resources after other resources had already been removed. The original P0 check expected a full environment including its BigQuery dataset, so it blocked a resumed partial destroy.
+- **Fix:** destroy-mode P0 accepts a non-empty partial plan without a dataset; P14 still requires a pure-delete plan in the correct project and rejects resources whose protections remain enabled. Retry the guarded destroy after a timeout.
+- **Takeaway:** a destroy guard must reject a vacuous plan without requiring already-deleted resources to reappear before teardown can resume.
+
+### The stale-entry check removed the PROD allowance after teardown
+
+- **What happened:** the PROD address-specific allowance was no longer used once teardown completed. Keeping it would make the next normal policy run fail its stale-entry check.
+- **Fix:** remove `infra/prod.allow-destroy` in the cleanup MR that restores PROD protection values. See [the PROD teardown procedure](runbook.md#tear-down-an-environment).
+- **Takeaway:** an exception is temporary state: remove it as soon as the protected operation is complete.
